@@ -1273,10 +1273,66 @@ static int32_t msm_actuator_set_default_focus(
 	return rc;
 }
 
+#ifdef CONFIG_MACH_Q7LTE_KOR
+/* SM-T255S: the ROM camera daemon never sends CFG_SET_ACTUATOR_SW_LANDING,
+ * so the lens drops from its last AF position when the camera powers off
+ * (audible tick). Ramp the DW9804 DAC down to 0 first. The current DAC is
+ * read back from the chip, so this works even after the step table is gone. */
+static void q7_dw9804_park(struct msm_actuator_ctrl_t *a_ctrl)
+{
+	struct msm_camera_i2c_client *c = &a_ctrl->i2c_client;
+	uint16_t msb = 0, lsb = 0;
+	int dac, rc;
+
+	if (a_ctrl->func_tbl != &msm_dw9804_actuator_table.func_tbl ||
+		!c->i2c_func_tbl || !c->client)
+		return;
+	rc = c->i2c_func_tbl->i2c_read(c, 0x03, &msb,
+		MSM_CAMERA_I2C_BYTE_DATA);
+	if (rc >= 0)
+		rc = c->i2c_func_tbl->i2c_read(c, 0x04, &lsb,
+			MSM_CAMERA_I2C_BYTE_DATA);
+	if (rc < 0) {
+		CDBG("%s: q7: VCM not reachable (%d), no park\n",
+			__func__, rc);
+		return;
+	}
+	dac = ((msb & 0x03) << 8) | (lsb & 0xff);
+	pr_info("%s: q7: VCM park from DAC %d\n", __func__, dac);
+	while (dac > 0) {
+		dac = dac > 16 ? dac - 16 : 0;
+		rc = c->i2c_func_tbl->i2c_write(c, 0x03, (dac >> 8) & 0x03,
+			MSM_CAMERA_I2C_BYTE_DATA);
+		if (rc >= 0)
+			rc = c->i2c_func_tbl->i2c_write(c, 0x04, dac & 0xff,
+				MSM_CAMERA_I2C_BYTE_DATA);
+		if (rc < 0)
+			break;
+		usleep_range(2000, 2500);
+	}
+}
+/* The ROM daemon powers the sensor rails (and with them the VCM) down
+ * before it closes the actuator, so msm_sensor_power_down() calls this. */
+static struct msm_actuator_ctrl_t *q7_park_ctrl;
+void q7_actuator_park_before_power_off(void)
+{
+	struct msm_actuator_ctrl_t *a_ctrl = q7_park_ctrl;
+
+	if (!a_ctrl)
+		return;
+	mutex_lock(a_ctrl->actuator_mutex);
+	q7_dw9804_park(a_ctrl);
+	mutex_unlock(a_ctrl->actuator_mutex);
+}
+#endif
+
 static int32_t msm_actuator_power_down(struct msm_actuator_ctrl_t *a_ctrl)
 {
 	int32_t rc = 0;
 	CDBG("Enter\n");
+#ifdef CONFIG_MACH_Q7LTE_KOR
+	q7_dw9804_park(a_ctrl);
+#endif
 	if (a_ctrl->vcm_enable) {
 		rc = gpio_direction_output(a_ctrl->vcm_pwd, 0);
 		if (!rc)
@@ -1516,6 +1572,10 @@ static int32_t msm_actuator_init(struct msm_actuator_ctrl_t *a_ctrl,
 		if (set_info->actuator_params.act_type ==
 			actuators[i]->act_type) {
 			a_ctrl->func_tbl = &actuators[i]->func_tbl;
+#ifdef CONFIG_MACH_Q7LTE_KOR
+			if (actuators[i] == &msm_dw9804_actuator_table)
+				q7_park_ctrl = a_ctrl;
+#endif
 			rc = 0;
 		}
 	}
@@ -1919,6 +1979,9 @@ static int msm_actuator_close(struct v4l2_subdev *sd,
 		return -EINVAL;
 	}
 	CDBG("%s Enter %d, rc=%d\n", __func__, __LINE__,rc);
+#ifdef CONFIG_MACH_Q7LTE_KOR
+	q7_dw9804_park(a_ctrl);
+#endif
 	if (a_ctrl->gpio_conf && a_ctrl->gpio_conf->cam_gpio_req_tbl) {
 		CDBG("%s:%d release gpio\n", __func__, __LINE__);
 		msm_camera_request_gpio_table(

@@ -255,6 +255,10 @@ static struct msm_cam_clk_info cam_8974_clk_info[] = {
 	[SENSOR_CAM_CLK] = {"cam_clk", 0},
 };
 
+#ifdef CONFIG_MACH_Q7LTE_KOR
+void q7_actuator_park_before_power_off(void);
+#endif
+
 int msm_sensor_power_down(struct msm_sensor_ctrl_t *s_ctrl,
 	struct msm_camera_power_ctrl_t *power_info,
 	enum msm_camera_device_type_t sensor_device_type,
@@ -275,6 +279,12 @@ int msm_sensor_power_down(struct msm_sensor_ctrl_t *s_ctrl,
 	}	
 	
 	pr_warn("[%s:%d]", __func__, __LINE__);
+#ifdef CONFIG_MACH_Q7LTE_KOR
+	/* rear module: let the lens down gently while the VCM still has power */
+	if (s_ctrl->sensordata && s_ctrl->sensordata->sensor_name &&
+		!strcmp(s_ctrl->sensordata->sensor_name, "imx175"))
+		q7_actuator_park_before_power_off();
+#endif
 	rc = msm_camera_power_down(power_info, sensor_device_type,
 		sensor_i2c_client);
 	s_ctrl->sensor_state = MSM_SENSOR_POWER_DOWN;
