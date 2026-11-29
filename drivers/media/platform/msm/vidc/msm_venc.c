@@ -2665,9 +2665,11 @@ int msm_venc_s_fmt(struct msm_vidc_inst *inst, struct v4l2_format *f)
 	}
 	hdev = inst->core->device;
 
-//	if (msm_vidc_vpe_csc_601_to_709) {
+	/* q7 (VIDEO.VE.1.2 venus firmware) rejects HFI VPE CSC (0x03207001) with
+	 * UNSUPPORTED_PROPERTY -> encoder session error -> core invalid.
+	 * Only send it when requested via debugfs. */
+	if (msm_vidc_vpe_csc_601_to_709)
 		msm_venc_s_csc(inst);
-//	}
 
 	if (f->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {
 		fmt = msm_comm_get_pixel_fmt_fourcc(venc_formats,
