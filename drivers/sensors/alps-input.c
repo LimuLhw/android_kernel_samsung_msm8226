@@ -132,6 +132,26 @@ static long alps_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 			__func__, data->delay);
 
 		break;
+#ifdef CONFIG_MACH_Q7LTE_KOR
+	/* ROM HAL: ALPSIO_SET_DELAY with a 32-bit delay in ms (10/70/200) */
+	case _IOW(ALPSIO, 2, int):
+		ret = copy_from_user(&tmpval, argp, sizeof(tmpval));
+		if (ret)
+			return -EFAULT;
+		mutex_lock(&data->alps_lock);
+		if (tmpval >= SENSOR_MS_DELAY_NORMAL)
+			data->delay = SENSOR_MS_DELAY_NORMAL;
+		else if (tmpval <= SENSOR_MS_DELAY_FASTEST)
+			data->delay = SENSOR_MS_DELAY_FASTEST;
+		else
+			data->delay = tmpval;
+		if (data->flgM)
+			hscd_activate(1, data->flgM, data->delay);
+		mutex_unlock(&data->alps_lock);
+		pr_info("%s : ALPSIO_SET_DELAY(ms), delay = %d\n",
+			__func__, data->delay);
+		break;
+#endif
 	case ALPSIO_ACT_SELF_TEST_A:
 #ifdef ALPS_DEBUG
 		pr_debug("%s : ALPSIO_ACT_SELF_TEST_A\n", __func__);
@@ -200,6 +220,30 @@ static const struct file_operations alps_fops = {
 	}
 }
 */
+#ifdef CONFIG_MACH_Q7LTE_KOR
+/*
+ * q7 (LineageOS 19.1 ms013g ROM): the ROM sensor HAL
+ * (sensors.vendor.msm8226.so, GeomagneticSensor::readEvents) only accepts
+ * EV_ABS ABS_X/ABS_Y/ABS_Z with the raw HSCDTD008A counts followed by
+ * SYN_REPORT; it takes the timestamp from the evdev event time. The EV_REL +
+ * REL_DIAL/REL_MISC format below was rejected as "unknown event (type=2)",
+ * so apps always got 0,0,0.
+ */
+static void hscd_poll(struct alps_data *data)
+{
+	int xyz[3];
+	struct input_dev *idev = data->alps_idev->input;
+
+	if (hscd_get_magnetic_field_data(xyz) == 0) {
+		remap_sensor_data_32(xyz, data->position);
+		input_report_abs(idev, ABS_X, xyz[0]);
+		input_report_abs(idev, ABS_Y, xyz[1]);
+		input_report_abs(idev, ABS_Z, xyz[2]);
+		idev->sync = 0;
+		input_event(idev, EV_SYN, SYN_REPORT, 2);
+	}
+}
+#else
 static void hscd_poll(struct alps_data *data)
 {
 	int xyz[3];
@@ -243,6 +287,7 @@ static void hscd_poll(struct alps_data *data)
 		data->old_timestamp = timestamp_new;
 	}
 }
+#endif
 
 static void alps_poll(struct input_polled_dev *dev)
 {
@@ -342,12 +387,19 @@ static int alps_probe(struct platform_device *dev)
 	input_set_abs_params(idev, EVENT_TYPE_ACCEL_Z,
 			2048, 2047, ALPS_INPUT_FUZZ, ALPS_INPUT_FLAT);
 
+#ifdef CONFIG_MACH_Q7LTE_KOR
+	/* 15-bit output (HSCDTD008A) as EV_ABS, see hscd_poll() */
+	input_set_abs_params(idev, ABS_X, -32768, 32767, 0, 0);
+	input_set_abs_params(idev, ABS_Y, -32768, 32767, 0, 0);
+	input_set_abs_params(idev, ABS_Z, -32768, 32767, 0, 0);
+#else
     /* 15-bit output (HSCDTD008A) */
 	input_set_capability(idev, EV_REL, EVENT_TYPE_MAG_X);
 	input_set_capability(idev, EV_REL, EVENT_TYPE_MAG_Y);
 	input_set_capability(idev, EV_REL, EVENT_TYPE_MAG_Z);
 	input_set_capability(idev, EV_REL, EVENT_TYPE_MAG_TIME_HI);
 	input_set_capability(idev, EV_REL, EVENT_TYPE_MAG_TIME_LO);
+#endif
 
 	ret = input_register_polled_device(data->alps_idev);
 	if (ret)
