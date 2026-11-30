@@ -62,10 +62,11 @@ static DEFINE_MUTEX(evdev_table_mutex);
 
 static void evdev_pass_event(struct evdev_client *client,
 			     struct input_event *event,
-			     ktime_t mono, ktime_t real)
+			     ktime_t mono, ktime_t real, ktime_t boot)
 {
 	event->time = ktime_to_timeval(client->clkid == CLOCK_MONOTONIC ?
-					mono : real);
+				mono : client->clkid == CLOCK_BOOTTIME ?
+				boot : real);
 
 	/* Interrupts are disabled, just acquire the lock. */
 	spin_lock(&client->buffer_lock);
@@ -109,7 +110,7 @@ static void evdev_event(struct input_handle *handle,
 	struct evdev *evdev = handle->private;
 	struct evdev_client *client;
 	struct input_event event;
-	ktime_t time_mono, time_real;
+	ktime_t time_mono, time_real, time_boot;
 
 	if (type == EV_SYN && code == SYN_TIME_SEC) {
 		evdev->hw_ts_sec = value;
@@ -126,6 +127,9 @@ static void evdev_event(struct input_handle *handle,
 		time_mono = ktime_get();
 
 	time_real = ktime_sub(time_mono, ktime_get_monotonic_offset());
+	/* CLOCK_BOOTTIME = CLOCK_MONOTONIC + time spent in suspend */
+	time_boot = ktime_add(time_mono,
+			ktime_sub(ktime_get_boottime(), ktime_get()));
 
 	event.type = type;
 	event.code = code;
@@ -136,10 +140,12 @@ static void evdev_event(struct input_handle *handle,
 	client = rcu_dereference(evdev->grab);
 
 	if (client)
-		evdev_pass_event(client, &event, time_mono, time_real);
+		evdev_pass_event(client, &event, time_mono, time_real,
+				 time_boot);
 	else
 		list_for_each_entry_rcu(client, &evdev->client_list, node)
-			evdev_pass_event(client, &event, time_mono, time_real);
+			evdev_pass_event(client, &event, time_mono, time_real,
+					 time_boot);
 
 	rcu_read_unlock();
 
@@ -309,6 +315,34 @@ static unsigned int evdev_compute_buffer_size(struct input_dev *dev)
 	return roundup_pow_of_two(n_events);
 }
 
+/*
+ * Android expects sensor event timestamps in CLOCK_BOOTTIME
+ * (SystemClock.elapsedRealtimeNanos()). The Samsung msm8226 sensor HAL
+ * stamps events with the evdev event time and never sets a clock id, so
+ * it got CLOCK_MONOTONIC, which stops while the device is suspended.
+ * After a long suspend the sensor time fell far behind elapsedRealtime and
+ * WindowOrientationListener (it compares sensor time with the last touch
+ * time, taken from elapsedRealtime) never accepted a new rotation again
+ * until reboot. Hand out CLOCK_BOOTTIME by default for the q7 sensor
+ * input devices only; every other device keeps CLOCK_MONOTONIC.
+ */
+static int evdev_default_clkid(struct input_dev *dev)
+{
+#ifdef CONFIG_MACH_Q7LTE_KOR
+	static const char * const boottime_devs[] = {
+		"accelerometer", "magnetic_sensor", "proximity_sensor",
+		"light_sensor", "grip_sensor",
+	};
+	int i;
+
+	if (dev->name)
+		for (i = 0; i < ARRAY_SIZE(boottime_devs); i++)
+			if (!strcmp(dev->name, boottime_devs[i]))
+				return CLOCK_BOOTTIME;
+#endif
+	return CLOCK_MONOTONIC;
+}
+
 static int evdev_open(struct inode *inode, struct file *file)
 {
 	struct evdev *evdev;
@@ -341,7 +375,7 @@ static int evdev_open(struct inode *inode, struct file *file)
 		goto err_put_evdev;
 	}
 
-	client->clkid = CLOCK_MONOTONIC;
+	client->clkid = evdev_default_clkid(evdev->handle.dev);
 	client->bufsize = bufsize;
 	spin_lock_init(&client->buffer_lock);
 	snprintf(client->name, sizeof(client->name), "%s-%d",
@@ -782,7 +816,8 @@ static long evdev_do_ioctl(struct file *file, unsigned int cmd,
 	case EVIOCSCLOCKID:
 		if (copy_from_user(&i, p, sizeof(unsigned int)))
 			return -EFAULT;
-		if (i != CLOCK_MONOTONIC && i != CLOCK_REALTIME)
+		if (i != CLOCK_MONOTONIC && i != CLOCK_REALTIME &&
+		    i != CLOCK_BOOTTIME)
 			return -EINVAL;
 		client->clkid = i;
 		return 0;
