@@ -1004,6 +1004,21 @@ void __init setup_arch(char **cmdline_p)
 	init_mm.end_data   = (unsigned long) _edata;
 	init_mm.brk	   = (unsigned long) _end;
 
+#ifdef CONFIG_MACH_Q7LTE_KOR
+	/*
+	 * The q7 (SM-T255S) bootloader marks power-off charging with
+	 * "androidboot.bootchg=true" (read by Samsung's KitKat init), while
+	 * Android 12 init and this kernel's LPM checks expect
+	 * "androidboot.mode=charger". Both strings are 24 chars: replace in place.
+	 */
+	{
+		char *p = strstr(boot_command_line, "androidboot.bootchg=true");
+
+		if (p && !strstr(boot_command_line, "androidboot.mode="))
+			memcpy(p, "androidboot.mode=charger", 24);
+	}
+#endif
+
 	/* populate cmd_line too for later use, preserving boot_command_line */
 	strlcpy(cmd_line, boot_command_line, COMMAND_LINE_SIZE);
 	*cmdline_p = cmd_line;
