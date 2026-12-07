@@ -310,7 +310,9 @@ intr_done:
 	dev_dbg(dev->dev, "QUP intr= %d, i2c status=0x%x, qup status = 0x%x\n",
 			irq, status, status1);
 	qup_print_status(dev);
-	dev->err = err;
+	/* A second interrupt must not clear an error the waiter has not seen yet */
+	if (!dev->err)
+		dev->err = err;
 	complete(dev->complete);
 	return IRQ_HANDLED;
 }
