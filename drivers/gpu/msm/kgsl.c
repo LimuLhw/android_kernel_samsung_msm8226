@@ -1040,13 +1040,38 @@ kgsl_get_process_private(struct kgsl_device *device)
 	set_bit(KGSL_PROCESS_INIT, &private->priv);
 
 done:
+	private->fd_count++;
 	mutex_unlock(&private->process_private_mutex);
 	return private;
 
 error:
+	/* drop the reference kgsl_process_init_sysfs() took, if it ran */
+	if (private->kobj.state_in_sysfs)
+		kgsl_process_uninit_sysfs(private);
 	mutex_unlock(&private->process_private_mutex);
 	kgsl_process_private_put(private);
 	return NULL;
+}
+
+/*
+ * The sysfs entries hold a reference on the process private struct and were
+ * only removed by its destructor, which therefore never ran: every process
+ * that opened kgsl leaked its pagetable (vmalloc) until kgsl_open failed.
+ * Remove them when the process closes its last kgsl file instead.
+ */
+static void kgsl_process_private_close(struct kgsl_process_private *private)
+{
+	mutex_lock(&private->process_private_mutex);
+	if (--private->fd_count == 0) {
+		if (private->kobj.state_in_sysfs)
+			kgsl_process_uninit_sysfs(private);
+		if (private->debug_root) {
+			debugfs_remove_recursive(private->debug_root);
+			private->debug_root = NULL;
+		}
+	}
+	mutex_unlock(&private->process_private_mutex);
+	kgsl_process_private_put(private);
 }
 
 int kgsl_close_device(struct kgsl_device *device)
@@ -1132,7 +1157,7 @@ static int kgsl_release(struct inode *inodep, struct file *filep)
 
 	kfree(dev_priv);
 
-	kgsl_process_private_put(private);
+	kgsl_process_private_close(private);
 
 	pm_runtime_put(device->parentdev);
 	return result;

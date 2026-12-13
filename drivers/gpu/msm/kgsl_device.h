@@ -465,6 +465,8 @@ struct kgsl_process_private {
 	struct list_head list;
 	struct kobject kobj;
 	struct dentry *debug_root;
+	/* open kgsl files of this process; protected by process_private_mutex */
+	int fd_count;
 
 	struct {
 		unsigned int cur;
