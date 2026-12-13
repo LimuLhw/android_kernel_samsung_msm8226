@@ -236,8 +236,13 @@ static void hscd_poll(struct alps_data *data)
 
 	if (hscd_get_magnetic_field_data(xyz) == 0) {
 		remap_sensor_data_32(xyz, data->position);
-		input_report_abs(idev, ABS_X, xyz[0]);
-		input_report_abs(idev, ABS_Y, xyz[1]);
+		/*
+		 * The ROM HAL maps (ABS_X, -ABS_Y, -ABS_Z) while the stock q7 HAL
+		 * (and its ALPS calibration library) used (-x, y, -z): flip x and y
+		 * so the heading is not off by 180 degrees.
+		 */
+		input_report_abs(idev, ABS_X, -xyz[0]);
+		input_report_abs(idev, ABS_Y, -xyz[1]);
 		input_report_abs(idev, ABS_Z, xyz[2]);
 		idev->sync = 0;
 		input_event(idev, EV_SYN, SYN_REPORT, 2);
