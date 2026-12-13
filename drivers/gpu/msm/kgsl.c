@@ -1027,10 +1027,9 @@ kgsl_get_process_private(struct kgsl_device *device)
 		pt_name = task_tgid_nr(current);
 		private->pagetable =
 			kgsl_mmu_getpagetable(&device->mmu, pt_name);
-		if (private->pagetable == NULL) {
-			put_pid(private->pid);
+		/* private->pid is dropped by kgsl_destroy_process_private() */
+		if (private->pagetable == NULL)
 			goto error;
-		}
 	}
 
 	if (kgsl_process_init_sysfs(device, private))
